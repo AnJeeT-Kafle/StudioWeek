@@ -1,0 +1,46 @@
+body {
+  margin: 0;
+  background: #f4f6f4;
+  color: #20332a;
+  font: 1rem system-ui, sans-serif;
+}
+
+.planner {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 1rem;
+  max-width: 65rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+}
+
+section, aside {
+  padding: 1.25rem;
+  border: 1px solid #d3ddd6;
+  border-radius: 0.75rem;
+  background: white;
+}
+
+form, label {
+  display: grid;
+  gap: 0.5rem;
+}
+
+form {
+  gap: 0.9rem;
+}
+
+input, button {
+  font: inherit;
+  padding: 0.5rem;
+}
+
+button {
+  cursor: pointer;
+}
+
+@media (max-width: 44rem) {
+  .planner {
+    grid-template-columns: 1fr;
+  }
+}

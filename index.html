@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StudioWeek</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="planner">
+    <section aria-labelledby="calendar-title">
+      <h1 id="calendar-title">StudioWeek Calendar</h1>
+      <p>Calendar events will appear here.</p>
+      <ul id="events"></ul>
+    </section>
+
+    <aside aria-labelledby="stash-title">
+      <h2 id="stash-title">Stash</h2>
+      <form id="event-form">
+        <label>Event title <input name="title" required></label>
+        <label>Date <input type="date" name="date" required></label>
+        <label>Start time <input type="time" name="start" required></label>
+        <label>End time <input type="time" name="end" required></label>
+        <button type="submit">Add event</button>
+      </form>
+      <p id="status" role="status"></p>
+    </aside>
+  </main>
+</body>
+</html>
