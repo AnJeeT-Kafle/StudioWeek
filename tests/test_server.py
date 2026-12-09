@@ -52,4 +52,92 @@ class ExtractionTests(unittest.TestCase):
             request.return_value = io.BytesIO(json.dumps(response).encode())
             with self.assertRaisesRegex(RuntimeError, 'could not finish'): server.extract([])
 
+    @patch.dict('os.environ', {'OPENAI_API_KEY': 'sk-test'}, clear=True)
+    def test_provider_resolution_and_ics_export(self):
+        import providers
+        name, model = providers.resolve_provider('auto')
+        self.assertEqual(name, 'openai')
+        self.assertEqual(model, 'gpt-4o-mini')
+        ics = server.build_ics([{'id': '1', 'title': 'Work', 'date': '2026-12-09', 'start': '09:00', 'end': '17:00', 'recurrence': 'weekdays'}])
+        self.assertIn('BEGIN:VCALENDAR', ics)
+        self.assertIn('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', ics)
+
+
+class HandlerHttpTests(unittest.TestCase):
+    def _invoke(self, method, path, payload=None, store=None):
+        import tempfile
+        from pathlib import Path
+        import db
+
+        class DummyHandler(server.Handler):
+            def __init__(self, req_bytes, method_name, target_path, store_inst):
+                self.store = store_inst
+                self.rfile = io.BytesIO(req_bytes)
+                self.wfile = io.BytesIO()
+                self.command = method_name
+                self.path = target_path
+                self.request_version = 'HTTP/1.1'
+                headers = {'Host': 'localhost:8000'}
+                if req_bytes:
+                    headers['Content-Length'] = str(len(req_bytes))
+                    headers['Content-Type'] = 'application/json'
+                self.headers = headers
+                self._status = None
+                self._resp_headers = []
+
+            def send_response(self, code, message=None):
+                self._status = code
+
+            def send_header(self, keyword, value):
+                self._resp_headers.append((keyword, value))
+
+            def end_headers(self):
+                pass
+
+            def send_error(self, code, message=None, explain=None):
+                self._status = code
+
+        raw = json.dumps(payload).encode() if payload is not None else b''
+        h = DummyHandler(raw, method, path, store)
+        getattr(h, f'do_{method}')()
+        return h._status, h.wfile.getvalue().decode()
+
+    def test_handler_end_to_end_flow(self):
+        import tempfile
+        from pathlib import Path
+        import db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = db.Store(Path(tmp) / 'http.db')
+            code, body = self._invoke('GET', '/api/state', store=store)
+            self.assertEqual(code, 200)
+            self.assertIn('ml_insights', json.loads(body))
+
+            code, body = self._invoke('POST', '/api/extract', {'text': 'I work 9-5. I wanna learn guitar 20 min a day', 'today': '2026-12-09'}, store=store)
+            self.assertEqual(code, 200)
+            parsed = json.loads(body)
+            self.assertEqual(len(parsed['goals']), 1)
+
+            code, body = self._invoke('POST', '/api/goals', {'title': 'Learn Guitar', 'minutes_per_day': 20, 'total_days': 3, 'start_date': '2026-12-09'}, store=store)
+            self.assertEqual(code, 200)
+            goal = json.loads(body)['goal']
+            self.assertEqual(len(goal['sessions']), 3)
+
+            code, body = self._invoke('POST', '/api/ml/slots', {'date': '2026-12-09', 'duration': 20, 'preferred_window': 'evening'}, store=store)
+            self.assertEqual(code, 200)
+            self.assertGreater(len(json.loads(body)['slots']), 0)
+
+            code, body = self._invoke('PATCH', f"/api/sessions/{goal['sessions'][0]['id']}", {'status': 'completed', 'actual_minutes': 20}, store=store)
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(body)['session']['status'], 'completed')
+
+            code, body = self._invoke('GET', '/api/export.ics', store=store)
+            self.assertEqual(code, 200)
+            self.assertIn('BEGIN:VCALENDAR', body)
+
+            code, html = self._invoke('GET', '/', store=store)
+            self.assertEqual(code, 200)
+            self.assertIn('StudioWeek', html)
+
+
 if __name__ == '__main__': unittest.main()

@@ -1,41 +1,54 @@
 # StudioWeek
 
-An AI-assisted student planner. Stash reads paragraphs and attachments and adds dated events to the calendar. It waits 1.8 seconds after typing, or you can click **Read Stash**. You can disable automatic reading. Unclear dates are reported instead of invented. Review extracted events; AI can make mistakes.
+A smart AI & ML life and time coach for everybody — whether you work a 9–5, juggle family errands, or want to build new skills. Start `python3 server.py` and open http://localhost:8000.
+
+Tell Stash things like:
+- *"I work 9–5 weekdays. I wanna learn guitar 20 min a day after work."*
+- *"Dentist Thursday at 2 pm. Practice Spanish 15 min every morning."*
+
+StudioWeek reads your schedule and daily routine, finds open time slots using an online ML preference learner, and generates a structured daily framework with step-by-step drills and YouTube lesson links.
 
 ## Run locally
 
-Requires Python 3 and a Gemini API key from https://aistudio.google.com/apikey. In your terminal:
+Requires Python 3 (zero third-party Python packages needed).
 
 ```bash
-export GEMINI_API_KEY='your-api-key'
 python3 server.py
 ```
 
-Open http://localhost:8000. The key stays on the server; never put it in JavaScript or commit it. Optionally set `GEMINI_MODEL` (default `gemini-3.5-flash-lite`). No Python packages are required.
+Open http://localhost:8000. StudioWeek works out-of-the-box in **Offline + ML** mode (heuristic schedule/goal detection, ML slot ranking, SQLite persistence, and built-in daily curriculums). To unlock full multimodal AI extraction and custom AI-generated curriculums, set any supported provider key before starting:
 
-Try: “Tomorrow I have CSCI 3080 from 10 am to 11:15 am. My essay is due Friday at 5 pm.”
+```bash
+# Pick one or more:
+export GEMINI_API_KEY='your-gemini-key'        # Optional: GEMINI_MODEL (default gemini-3.5-flash-lite)
+export OPENAI_API_KEY='your-openai-key'        # Optional: OPENAI_MODEL (default gpt-4o-mini)
+export ANTHROPIC_API_KEY='your-anthropic-key'  # Optional: ANTHROPIC_MODEL (default claude-3-5-haiku-latest)
+export OLLAMA_MODEL='llama3.2'                 # Local Ollama (default http://localhost:11434)
 
-Attach or paste PDF, PNG, JPEG, WebP, TXT, Markdown, or CSV files (four files, 10 MB combined). Clipboard file support depends on your browser; use the file picker when paste is unavailable. Word files can be exported as PDF. Notes and attachments are sent to Google Gemini. Each automatic read makes an API request and may incur usage charges. Files are processed in memory, not saved on the server.
+# Optional: fetch direct YouTube watch links instead of targeted search links
+export YOUTUBE_API_KEY='your-youtube-data-api-key'
 
-Events are deduplicated by title/date/times and saved in this browser’s local storage. Remove incorrect events from the calendar. Manual event entry remains available. Recurring schedules without a clear date range and notes with missing dates need clarification.
+python3 server.py
+```
 
-## Hosting
+Keys remain on the server (`server.py` / `providers.py`) and are never exposed to client JavaScript.
 
-GitHub Pages can display the interface and support manual entry, but cannot run the AI endpoint. AI requires this Python server. This server binds to localhost for personal development; public hosting needs a production server, user authentication, and request limits before exposing the paid API.
+## Core capabilities
+
+- **Multi-Model AI Router (`providers.py`)**: Supports Google Gemini, OpenAI, Anthropic Claude, local Ollama, or automatic selection (`auto`), configurable in **Routine & AI Settings**.
+- **Smart Stash (`server.py`, `app.js`)**: Reads messy text, PDFs, images, TXT, Markdown, or CSV attachments (up to 4 files / 10 MB) and separates concrete/recurring events from personal goals (`"I wanna learn guitar"`).
+- **Daily Goal Framework & YouTube Coach (`ml_planner.py`)**: Turns any goal (e.g., 20 min/day for 7 days) into daily timed mini-drills, milestones, clickable YouTube lessons, and a live focus timer.
+- **Online ML Slot Learner (`ml_planner.py`)**: An online logistic regression / contextual bandit (`SlotPreferenceModel`) scores candidate time slots by time-of-day, weekday/weekend, transition buffers, gap fit, and daily load. Marking sessions **Done** or **Skip & Learn** updates your personal weights in `studioweek.db` (SQLite) and adapts future recommendations.
+- **Daily Routine & `.ics` Export (`db.py`, `scheduler.js`)**: Configure workday hours (default `09:00–17:00` Mon–Fri), wake/sleep bounds, and transition buffers; export your calendar anytime via `/api/export.ics`.
 
 ## Checks
 
 ```bash
-python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests -v
 ```
 
-Integration follows the Gemini API documentation:
-- https://ai.google.dev/api/generate-content
-- https://ai.google.dev/gemini-api/docs/structured-output
-- https://ai.google.dev/gemini-api/docs/document-processing
+If Node.js is installed, also run:
 
-After changing the key or provider, stop the old server with Ctrl+C and restart it. The server does not automatically reload. Gemini has its own quotas; an OpenAI key will not work.
-
-## Planner layout
-
-Desktop shows Stash on the left, today’s tasks in the middle, and a monthly calendar on the right. Today uses your browser’s local date. Check off today’s events to mark them completed; completion is saved with your events. Select a calendar date to see or remove its events, use the arrows to browse months, or click Today to return. Dots mark dates containing events. On smaller screens the panels stack.
+```bash
+node --test tests/scheduler.test.js
+```

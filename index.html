@@ -3,48 +3,191 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>StudioWeek</title>
+  <title>StudioWeek — Smart AI Life &amp; Time Coach</title>
   <link rel="stylesheet" href="style.css">
+  <script src="scheduler.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>StudioWeek</strong>
+      <span class="tagline">Smart AI time &amp; habit coach for everyday life</span>
+    </div>
+    <div class="topbar-actions">
+      <span id="provider-badge" class="pill">AI: checking…</span>
+      <a class="pill-link" href="/api/export.ics">Export .ics</a>
+      <button id="toggle-settings" type="button" class="secondary-btn">Routine &amp; AI Settings</button>
+    </div>
+  </header>
+
+  <section id="settings-drawer" class="settings-drawer" hidden aria-label="Routine, AI and ML Settings">
+    <form id="preferences-form" class="settings-grid">
+      <div>
+        <h3>Daily Routine &amp; Boundaries</h3>
+        <label class="toggle"><input id="pref-work-enabled" name="work_enabled" type="checkbox"> I have a regular workday</label>
+        <div class="inline-fields">
+          <label>Work start <input name="work_start" type="time" value="09:00"></label>
+          <label>Work end <input name="work_end" type="time" value="17:00"></label>
+        </div>
+        <div class="inline-fields">
+          <label>Wake time <input name="wake_time" type="time" value="07:00"></label>
+          <label>Sleep time <input name="sleep_time" type="time" value="22:30"></label>
+        </div>
+        <label>Buffer between blocks (min) <input name="buffer_minutes" type="number" min="0" max="90" value="15"></label>
+      </div>
+      <div>
+        <h3>AI Model Router</h3>
+        <label>Active AI Provider
+          <select name="ai_provider" id="pref-ai-provider">
+            <option value="auto">Auto (best configured)</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic Claude</option>
+            <option value="ollama">Local Ollama</option>
+            <option value="offline">Offline Heuristic Only</option>
+          </select>
+        </label>
+        <label>Custom model override (optional)
+          <input name="ai_model" placeholder="e.g. gemini-3.5-flash-lite, gpt-4o-mini, llama3.2">
+        </label>
+        <p id="provider-status-list" class="hint"></p>
+      </div>
+      <div>
+        <h3>ML Slot Learner</h3>
+        <p id="ml-insights-summary" class="hint">Learning your best focus windows as you complete or skip sessions.</p>
+        <ul id="ml-window-bars" class="mini-bars"></ul>
+        <button type="submit">Save Routine &amp; AI Settings</button>
+        <p id="pref-status" role="status" class="hint"></p>
+      </div>
+    </form>
+  </section>
+
   <main class="planner">
     <section aria-labelledby="stash-title" id="stash">
-      <span class="eyebrow">YOUR AI PLANNING ASSISTANT</span>
+      <span class="eyebrow">SMART STASH &amp; GOAL LAUNCHER</span>
       <h2 id="stash-title">Stash</h2>
-      <p>Drop in messy notes, class announcements, or a syllabus. AI finds the events and adds them to your calendar.</p>
-      <label for="notes">What’s coming up?</label>
-      <textarea id="notes" rows="7" maxlength="30000" placeholder="Tomorrow I have chemistry from 10 to 11:15 am. My essay is due Friday at 5 pm…"></textarea>
-      <label class="upload">Attach files
+      <p>Tell StudioWeek about your day, work schedule, or something you want to learn. It finds time around your routine and builds a daily plan.</p>
+      <label for="notes">What’s on your mind or schedule?</label>
+      <textarea id="notes" rows="5" maxlength="30000" placeholder="I work 9–5 weekdays. I wanna learn guitar 20 min a day after work. Dentist Thursday at 2 pm…"></textarea>
+      <label class="upload">Attach schedule, PDF, or image
         <input id="attachments" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.csv">
       </label>
-      <p class="hint">Paste images here too. PDF, images, TXT, Markdown, CSV · 4 files · 10 MB total.</p>
+      <p class="hint">Paste images too · PDF, images, TXT, Markdown, CSV · 4 files · 10 MB total.</p>
       <ul id="file-list"></ul>
-      <label class="toggle"><input id="automatic" type="checkbox" checked> Read automatically after I stop typing</label>
-      <p class="hint">Notes and attachments are sent to Google Gemini for event extraction. Check the resulting events for accuracy.</p>
-      <button id="read-stash" type="button">Read Stash</button>
+      <div class="stash-actions">
+        <label class="toggle"><input id="automatic" type="checkbox"> Read automatically after typing</label>
+        <button id="read-stash" type="button">Read Stash</button>
+      </div>
       <p id="ai-status" role="status"></p>
-      <details><summary>Add an event manually</summary>
-      <form id="event-form">
-        <label>Event title <input name="title" required></label>
-        <label>Date <input type="date" name="date" required></label>
-        <label>Start time <input type="time" name="start" required></label>
-        <label>End time <input type="time" name="end" required></label>
-        <button type="submit">Add event</button>
-      </form>
-      <p id="status" role="status"></p>
-    </details>
+      <div id="stash-staging" class="staging" hidden></div>
+
+      <details open>
+        <summary>Build a daily goal plan</summary>
+        <p class="hint">Want to learn guitar, work out, read, or code? StudioWeek finds free time every day and generates step-by-step drills + YouTube video lessons.</p>
+        <form id="goal-form">
+          <label>What do you want to do or learn? <input name="title" placeholder="Learn guitar" required></label>
+          <div class="inline-fields">
+            <label>Minutes / day <input type="number" name="minutes_per_day" min="5" max="240" value="20" required></label>
+            <label>Plan days <input type="number" name="total_days" min="1" max="21" value="7" required></label>
+          </div>
+          <div class="inline-fields">
+            <label>Preferred time
+              <select name="preferred_window">
+                <option value="auto">Auto (ML picks best)</option>
+                <option value="evening">Evening (after work)</option>
+                <option value="morning">Morning</option>
+                <option value="midday">Midday</option>
+              </select>
+            </label>
+            <label>Category
+              <select name="category">
+                <option value="learning">Skill / Learning</option>
+                <option value="health">Fitness / Health</option>
+                <option value="creative">Creative / Hobby</option>
+                <option value="errand">Life / Errand</option>
+              </select>
+            </label>
+          </div>
+          <button type="submit">Find Time &amp; Build Framework</button>
+        </form>
+        <p id="goal-status" role="status" class="hint"></p>
+      </details>
+
+      <details>
+        <summary>Find time for a single task (ML-ranked)</summary>
+        <p class="hint">Ranks open slots on a chosen day using your routine, buffers, and learned focus preferences.</p>
+        <form id="find-time-form">
+          <label>Task title <input name="title" placeholder="Grocery run" required></label>
+          <div class="inline-fields">
+            <label>Task date <input type="date" name="date" required></label>
+            <label>Minutes <input type="number" name="duration" min="1" max="1439" step="1" value="30" required></label>
+          </div>
+          <label>Preferred window
+            <select name="preferred_window">
+              <option value="auto">Auto (ML best fit)</option>
+              <option value="morning">Morning</option>
+              <option value="midday">Midday</option>
+              <option value="evening">Evening</option>
+            </select>
+          </label>
+          <button type="submit">Find Best Times</button>
+        </form>
+        <p id="find-status" role="status"></p>
+        <ul id="suggestions" aria-label="Suggested times"></ul>
+      </details>
+
+      <details>
+        <summary>Add an event manually</summary>
+        <form id="event-form">
+          <label>Event title <input name="title" required></label>
+          <label>Date <input type="date" name="date" required></label>
+          <div class="inline-fields">
+            <label>Start time <input type="time" name="start" required></label>
+            <label>End time <input type="time" name="end" required></label>
+          </div>
+          <div class="inline-fields">
+            <label>Repeat
+              <select name="recurrence">
+                <option value="none">Does not repeat</option>
+                <option value="weekdays">Weekdays (Mon–Fri)</option>
+                <option value="daily">Every day</option>
+                <option value="weekends">Weekends</option>
+                <option value="weekly">Weekly</option>
+              </select>
+            </label>
+            <label>Category
+              <select name="category">
+                <option value="general">General</option>
+                <option value="work">Work</option>
+                <option value="health">Health</option>
+                <option value="learning">Learning</option>
+                <option value="errand">Errand</option>
+              </select>
+            </label>
+          </div>
+          <button type="submit">Add event</button>
+        </form>
+        <p id="status" role="status"></p>
+      </details>
     </section>
+
     <section id="today-panel" aria-labelledby="today-title">
-      <span class="eyebrow">YOUR DAILY FOCUS</span>
-      <h1 id="today-title">Today’s tasks</h1>
+      <span class="eyebrow">YOUR DAILY FLOW &amp; COACH</span>
+      <h1 id="today-title">Today’s plan</h1>
       <p id="today-date"></p>
       <p id="today-summary" role="status"></p>
       <ul id="today-tasks"></ul>
+
+      <div id="today-coach-wrap">
+        <h3>Today’s Goal Sessions</h3>
+        <p id="today-coach-empty" class="hint">No goal sessions scheduled today. Create a goal in Stash to get a daily guided framework.</p>
+        <div id="today-coach"></div>
+      </div>
     </section>
 
     <section id="calendar-panel" aria-labelledby="calendar-title">
-      <span class="eyebrow">PLAN AHEAD</span>
+      <span class="eyebrow">CALENDAR &amp; ROADMAPS</span>
       <h2 id="calendar-title">Calendar</h2>
       <div class="calendar-nav">
         <button id="previous-month" type="button" aria-label="Previous month">‹</button>
@@ -57,6 +200,12 @@
       <h3 id="selected-date"></h3>
       <p id="calendar-empty" class="hint"></p>
       <ul id="events"></ul>
+
+      <div class="goals-roadmap">
+        <h3>Active Goal Frameworks</h3>
+        <p id="goals-empty" class="hint">No active goals yet. Try "Learn guitar" for 20 min/day!</p>
+        <div id="goals-list"></div>
+      </div>
     </section>
   </main>
 </body>
