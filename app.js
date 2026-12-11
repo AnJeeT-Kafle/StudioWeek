@@ -2,6 +2,7 @@ const notes = document.querySelector('#notes');
 const automatic = document.querySelector('#automatic');
 const aiStatus = document.querySelector('#ai-status');
 const readButton = document.querySelector('#read-stash');
+const deepAiButton = document.querySelector('#deep-ai-stash');
 const stagingEl = document.querySelector('#stash-staging');
 
 const goalForm = document.querySelector('#goal-form');
@@ -30,9 +31,11 @@ let state = {
     buffer_minutes: 15,
     ai_provider: 'auto',
     ai_model: '',
+    cost_mode: 'smart_frugal',
   },
   providers: {},
   ml_insights: null,
+  usage_stats: { ai_calls_made: 0, local_ml_handled: 0, cache_hits: 0 },
 };
 
 let files = [];
@@ -177,9 +180,16 @@ function renderTopbarAndSettings() {
 
   const workCheck = document.querySelector('#pref-work-enabled');
   if (workCheck) workCheck.checked = Boolean(prefs.work_enabled);
-  for (const field of ['work_start', 'work_end', 'wake_time', 'sleep_time', 'buffer_minutes', 'ai_provider', 'ai_model']) {
+  for (const field of ['work_start', 'work_end', 'wake_time', 'sleep_time', 'buffer_minutes', 'ai_provider', 'ai_model', 'cost_mode']) {
     const el = prefForm.elements[field];
     if (el && prefs[field] !== undefined) el.value = String(prefs[field]);
+  }
+
+  const costBadge = document.querySelector('#cost-badge');
+  const stats = state.usage_stats || {};
+  const saved = (stats.local_ml_handled || 0) + (stats.cache_hits || 0);
+  if (costBadge) {
+    costBadge.textContent = `Saved: ${saved} AI calls · Paid/AI: ${stats.ai_calls_made || 0}`;
   }
 
   const insights = state.ml_insights;
@@ -555,6 +565,7 @@ prefForm.addEventListener('submit', async event => {
     buffer_minutes: Number(fd.get('buffer_minutes') || 15),
     ai_provider: String(fd.get('ai_provider') || 'auto'),
     ai_model: String(fd.get('ai_model') || '').trim(),
+    cost_mode: String(fd.get('cost_mode') || 'smart_frugal'),
   };
   try {
     const res = await api('/api/preferences', { method: 'POST', body: JSON.stringify(payload) });
@@ -816,7 +827,7 @@ function encode(file) {
   });
 }
 
-async function readStash() {
+async function readStash(forceAi = false) {
   clearTimeout(timer);
   if (busy || (!notes.value.trim() && !files.length)) return;
   if (!isServerMode()) {
@@ -827,10 +838,11 @@ async function readStash() {
   const text = notes.value;
   busy = true;
   readButton.disabled = true;
-  aiStatus.textContent = 'Reading your stash…';
+  if (deepAiButton) deepAiButton.disabled = true;
+  aiStatus.textContent = forceAi ? 'Reading with AI model…' : 'Analyzing with local ML…';
   try {
     const attachments = await Promise.all(files.map(encode));
-    const signature = JSON.stringify([text, attachments]);
+    const signature = JSON.stringify([text, attachments, Boolean(forceAi)]);
     if (signature === lastInput) {
       aiStatus.textContent = 'This stash has already been read. Edit notes or add attachments to re-read.';
       return;
@@ -840,6 +852,7 @@ async function readStash() {
       body: JSON.stringify({
         text,
         files: attachments,
+        force_ai: Boolean(forceAi),
         today: dateKey(new Date()),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       }),
@@ -852,17 +865,20 @@ async function readStash() {
     renderStashStaging(result);
     const evCount = (result.events || []).length;
     const goalCount = (result.goals || []).length;
-    aiStatus.textContent = `Found ${evCount} event(s) and ${goalCount} goal(s) via ${result.provider_used || 'AI'}. ${result.notes || ''}`.trim();
+    aiStatus.textContent = `Found ${evCount} event(s) and ${goalCount} goal(s) via ${result.provider_used || 'local ML'}. ${result.notes || ''}`.trim();
+    applyState(await api('/api/state'));
   } catch (error) {
     aiStatus.textContent = error.message;
   } finally {
     busy = false;
     readButton.disabled = false;
-    if (version !== revision && automatic.checked) timer = setTimeout(readStash, 1800);
+    if (deepAiButton) deepAiButton.disabled = false;
+    if (version !== revision && automatic.checked) timer = setTimeout(() => readStash(false), 1800);
   }
 }
 
-readButton.addEventListener('click', readStash);
+readButton.addEventListener('click', () => readStash(false));
+if (deepAiButton) deepAiButton.addEventListener('click', () => readStash(true));
 findForm.elements.date.value = selectedDate;
 eventForm.elements.date.value = selectedDate;
 loadInitialState();

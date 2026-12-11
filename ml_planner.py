@@ -373,61 +373,274 @@ def _allocate_step_minutes(duration, weights):
     return raw
 
 
+from collections import Counter, defaultdict
+
+WEEKDAY_NAMES = {
+    'monday': 0, 'mon': 0,
+    'tuesday': 1, 'tue': 1, 'tues': 1,
+    'wednesday': 2, 'wed': 2,
+    'thursday': 3, 'thu': 3, 'thur': 3, 'thurs': 3,
+    'friday': 4, 'fri': 4,
+    'saturday': 5, 'sat': 5,
+    'sunday': 6, 'sun': 6,
+}
+
+MONTH_NAMES = {
+    'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3,
+    'apr': 4, 'april': 4, 'may': 5, 'jun': 6, 'june': 6,
+    'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+    'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+}
+
+
+def _tokenize_ngrams(text):
+    words = re.findall(r'[a-z0-9]+', (text or '').lower())
+    bigrams = [f'{words[i]}_{words[i + 1]}' for i in range(len(words) - 1)]
+    return words + bigrams
+
+
+class NaiveBayesTextClassifier:
+    """Lightweight Multinomial Naive Bayes classifier (unigrams + bigrams, Laplace smoothing)."""
+
+    def __init__(self, labeled_samples, alpha=1.0):
+        self.alpha = alpha
+        self.class_counts = Counter()
+        self.word_counts = defaultdict(Counter)
+        self.total_words = Counter()
+        self.vocab = set()
+        for text, label in labeled_samples:
+            self.class_counts[label] += 1
+            for tok in _tokenize_ngrams(text):
+                self.vocab.add(tok)
+                self.word_counts[label][tok] += 1
+                self.total_words[label] += 1
+        self.total_docs = sum(self.class_counts.values()) or 1
+
+    def predict(self, text):
+        tokens = _tokenize_ngrams(text)
+        if not tokens:
+            top = self.class_counts.most_common(1)[0][0]
+            return top, 0.5
+        vocab_size = max(1, len(self.vocab))
+        log_probs = {}
+        for label, count in self.class_counts.items():
+            lp = math.log(count / self.total_docs)
+            denom = self.total_words[label] + self.alpha * vocab_size
+            for tok in tokens:
+                lp += math.log((self.word_counts[label][tok] + self.alpha) / denom)
+            log_probs[label] = lp
+        max_lp = max(log_probs.values())
+        exps = {k: math.exp(v - max_lp) for k, v in log_probs.items()}
+        z = sum(exps.values()) or 1.0
+        probs = {k: v / z for k, v in exps.items()}
+        best_label = max(probs, key=probs.get)
+        return best_label, round(probs[best_label], 4)
+
+
+INTENT_CLASSIFIER = NaiveBayesTextClassifier([
+    ('i want to learn guitar 20 min a day', 'goal'),
+    ('i wanna practice piano after work', 'goal'),
+    ('start running 30 minutes every evening', 'goal'),
+    ('learn python programming daily', 'goal'),
+    ('practice spanish 15 min a day', 'goal'),
+    ('read 20 minutes before sleep', 'goal'),
+    ('improve cooking skills this week', 'goal'),
+    ('meditate every morning for 10 min', 'goal'),
+    ('goal build a portfolio website', 'goal'),
+    ('get fit and stretch after work', 'goal'),
+    ('i work 9 to 5 weekdays', 'event'),
+    ('dentist appointment thursday at 2 pm', 'event'),
+    ('team meeting tomorrow from 10 am to 11:15 am', 'event'),
+    ('gym every saturday at 9 am', 'event'),
+    ('flight on friday at 6:30 am', 'event'),
+    ('dinner with alex tonight at 7 pm', 'event'),
+    ('call mom sunday 4 pm', 'event'),
+    ('standup daily 9:30 am to 9:45 am', 'event'),
+    ('essay due friday at 5 pm', 'event'),
+    ('grocery shopping tuesday 6 pm to 7 pm', 'event'),
+])
+
+CATEGORY_CLASSIFIER = NaiveBayesTextClassifier([
+    ('learn guitar piano violin music singing drums drawing painting', 'creative'),
+    ('photography sketching design illustration writing poetry', 'creative'),
+    ('learn python javascript coding sql machine learning data spanish french japanese reading', 'learning'),
+    ('study math physics exam lecture course book tutorial', 'learning'),
+    ('workout gym running yoga stretching cycling swimming cardio meditation sleep health', 'health'),
+    ('work shift office standup client meeting sprint review', 'work'),
+    ('dentist doctor groceries laundry cleaning taxes haircut bank appointment', 'errand'),
+])
+
+
+def calibrate_duration(category, requested_minutes, samples):
+    """Shrinkage-calibrated duration predictor from user's completed session actuals."""
+    cat_ratios = [
+        s['actual'] / max(1, s['planned'])
+        for s in (samples or [])
+        if s.get('category') == category and s.get('actual') and s.get('planned')
+    ]
+    if len(cat_ratios) < 2:
+        return requested_minutes, None
+    mean_ratio = sum(cat_ratios) / len(cat_ratios)
+    # Empirical Bayes shrinkage toward 1.0 with prior weight k=4
+    shrunk = (len(cat_ratios) * mean_ratio + 4.0 * 1.0) / (len(cat_ratios) + 4.0)
+    predicted = max(5, min(240, int(round(requested_minutes * shrunk))))
+    if abs(predicted - requested_minutes) < 3:
+        return requested_minutes, None
+    note = f'ML adjusted {requested_minutes}m -> {predicted}m based on your {len(cat_ratios)} completed {category} sessions'
+    return predicted, note
+
+
+LOCAL_BLUEPRINTS = [
+    {
+        'id': 'music',
+        'keywords': 'guitar piano ukulele violin drums bass singing music chords strumming rhythm',
+        'summary_tpl': 'A {days}-day hands-on {title} path ({mins} min/day) focused on muscle memory, rhythm, and playing real music fast.',
+        'step_labels': ['Warm-up & tuning', 'Focused technique drill', 'Play-along & song loop'],
+        'weights': (0.2, 0.45, 0.35),
+        'themes': [
+            ('Setup, posture & first open shapes', 'Clean technique & shape memory', '{title} beginner lesson 1 posture basics'),
+            ('Clean transitions & steady timing', 'Switch smoothly without pausing', '{title} beginner transitions exercise'),
+            ('Core rhythm & groove control', 'Hold steady tempo with metronome', '{title} beginner rhythm patterns'),
+            ('Play your first simple 2-part piece', 'Hold tempo for 2 full minutes', '{title} easy beginner song tutorial'),
+            ('Adding range & finger strength', 'Clean tone on every note', '{title} essential beginner practice'),
+            ('Phrase loop & dynamic control', 'Play a 4-bar loop smoothly', '{title} beginner play along'),
+            ('Mini showcase & week review', 'Record yourself playing 1 full piece', '{title} week 1 review play along'),
+        ],
+    },
+    {
+        'id': 'coding',
+        'keywords': 'code coding python javascript typescript react rust go sql machine learning ai data web app programming',
+        'summary_tpl': 'A {days}-day project-first {title} sprint ({mins} min/day) mixing short concept briefs with immediate coding.',
+        'step_labels': ['Concept recap', 'Hands-on coding drill', 'Mini test & notes'],
+        'weights': (0.2, 0.6, 0.2),
+        'themes': [
+            ('Environment setup & core syntax', 'Run your first working script', '{title} crash course first project'),
+            ('Variables, loops & data structures', 'Solve 3 bite-sized exercises', '{title} data structures beginners practice'),
+            ('Functions & modular problem solving', 'Write clean reusable helpers', '{title} functions examples tutorial'),
+            ('Working with real files & APIs', 'Read and transform real data', '{title} files api practical tutorial'),
+            ('Build a tiny end-to-end mini tool', 'Ship a working CLI or script', '{title} beginner mini project build'),
+            ('Debugging, edge cases & tests', 'Write tests that catch bugs', '{title} debugging and testing guide'),
+            ('Polish & extend your mini project', 'Review concepts and plan next week', '{title} next steps project ideas'),
+        ],
+    },
+    {
+        'id': 'fitness',
+        'keywords': 'run running fitness workout gym yoga stretch strength cardio calisthenics exercise walk health',
+        'summary_tpl': 'A sustainable {days}-day {title} routine ({mins} min/day) built to fit smoothly around a busy workday.',
+        'step_labels': ['Warm-up & mobility', 'Main session block', 'Cooldown & hydration'],
+        'weights': (0.2, 0.65, 0.15),
+        'themes': [
+            ('Baseline mobility & form check', 'Finish feeling energized, not drained', '{title} beginner form guide'),
+            ('Easy aerobic & core foundation', 'Keep steady breathing cadence', '{title} {mins} minute beginner routine'),
+            ('Technique & tempo control', 'Focus on full range of motion', '{title} proper technique tutorial'),
+            ('Active recovery & flexibility', 'Release tight shoulders and hips', 'post work mobility stretch {mins} min'),
+            ('Progressive intervals', 'Slightly higher intensity with rest', '{title} beginner interval workout'),
+            ('Endurance & consistency block', 'Maintain clean posture under fatigue', '{title} steady pace follow along'),
+            ('Week check-in & light flow', 'Log energy level & pick next week target', '{title} recovery flow {mins} min'),
+        ],
+    },
+    {
+        'id': 'language',
+        'keywords': 'spanish french japanese korean mandarin chinese german italian portuguese language speaking vocabulary',
+        'summary_tpl': 'A {days}-day {title} habit ({mins} min/day) combining listening, speaking aloud, and active recall.',
+        'step_labels': ['Quick flashcard recall', 'Core lesson & shadowing', 'Speak aloud recap'],
+        'weights': (0.25, 0.5, 0.25),
+        'themes': [
+            ('High-frequency sounds & greetings', 'Speak 10 core phrases aloud', '{title} beginner pronunciation greetings'),
+            ('Everyday verbs & sentence building', 'Form 8 real-life sentences', '{title} most common verbs beginners'),
+            ('Listening comprehension & shadowing', 'Repeat native audio at 0.85x speed', '{title} comprehensible input beginner'),
+            ('Daily life scenario: ordering & directions', 'Roleplay a 2-minute dialogue', '{title} everyday conversation practice'),
+            ('Spaced review & active recall', 'Recall 25 words without looking', '{title} beginner vocabulary story'),
+            ('Short native media immersion', 'Spot familiar phrases in context', '{title} slow podcast beginner'),
+            ('5-minute self-talk & week review', 'Summarize your day in target language', '{title} speaking practice beginner'),
+        ],
+    },
+    {
+        'id': 'mindfulness',
+        'keywords': 'meditate meditation mindfulness breathwork focus calm journaling gratitude stress',
+        'summary_tpl': 'A calming {days}-day {title} ritual ({mins} min/day) to decompress after work and reset attention.',
+        'step_labels': ['Settle posture & breath', 'Guided practice', '1-line reflection'],
+        'weights': (0.15, 0.7, 0.15),
+        'themes': [
+            ('Box breathing & nervous-system reset', 'Complete 10 slow breath cycles', '{title} guided beginner {mins} minutes'),
+            ('Body scan & shoulder release', 'Notice and soften physical tension', '{title} body scan relaxation {mins} min'),
+            ('Anchor attention on breath', 'Gently return from wandering thoughts', '{title} mindfulness breath awareness'),
+            ('Open awareness & sound listening', 'Observe thoughts without judging', '{title} guided open awareness'),
+            ('Gratitude & evening decompression', 'Note 3 grounded wins from today', '{title} evening wind down guided'),
+            ('Walking or movement mindfulness', 'Stay present through slow movement', '{title} mindful movement guide'),
+            ('Silent anchor & weekly check-in', 'Reflect on sleep and stress shifts', '{title} daily habit consistency tips'),
+        ],
+    },
+    {
+        'id': 'reading_writing',
+        'keywords': 'read reading book books write writing journal essay blog newsletter study',
+        'summary_tpl': 'A focused {days}-day {title} block ({mins} min/day) to build momentum without marathon sessions.',
+        'step_labels': ['Review last note', 'Deep focus block', 'Capture 2 key takeaways'],
+        'weights': (0.15, 0.7, 0.15),
+        'themes': [
+            ('Pick scope & clear distractions', 'Finish first uninterrupted sprint', '{title} deep focus habit tips'),
+            ('Core chapter / outline draft', 'Capture 3 concrete ideas', '{title} active reading note taking'),
+            ('Connect ideas to real life', 'Write 1 practical takeaway', '{title} Feynman technique summary'),
+            ('Mid-week flow sprint', 'Beat yesterday word/page count gently', '{title} consistency without burnout'),
+            ('Synthesis & critique', 'Highlight the single sharpest insight', '{title} critical synthesis method'),
+            ('Edit, organize or discuss notes', 'Turn raw highlights into clean notes', '{title} evergreen notes tutorial'),
+            ('Weekly wrap-up & next pick', 'Summarize week in 3 bullet points', '{title} weekly review workflow'),
+        ],
+    },
+    {
+        'id': 'cooking',
+        'keywords': 'cook cooking meal prep recipe baking kitchen nutrition knife skills',
+        'summary_tpl': 'A practical {days}-day {title} plan ({mins} min/day) for fast, confident weeknight meals.',
+        'step_labels': ['Mise en place prep', 'Hands-on technique', 'Clean-as-you-go & taste'],
+        'weights': (0.25, 0.6, 0.15),
+        'themes': [
+            ('Knife grip & 10-min prep setup', 'Dice cleanly and safely', '{title} basic knife skills tutorial'),
+            ('Heat control & pan searing', 'Avoid crowding the pan', '{title} pan control fundamentals'),
+            ('5-ingredient weeknight staple', 'Cook 1 complete quick dish', '{title} easy 20 minute healthy meal'),
+            ('Flavor balance: acid, salt, fat, heat', 'Taste and adjust seasoning live', '{title} seasoning flavor balance guide'),
+            ('Batch prep grains & proteins', 'Save 2 lunches for busy workdays', '{title} quick weeknight meal prep'),
+            ('One-pan sauce & aromatics', 'Build flavor in under 15 minutes', '{title} quick pan sauce tutorial'),
+            ('Freestyle fridge-cleanout meal', 'Cook confidently without a recipe', '{title} improvising weeknight dinner'),
+        ],
+    },
+]
+
+
+def _cosine_bow_similarity(a_text, b_text):
+    ca = Counter(re.findall(r'[a-z0-9]+', a_text.lower()))
+    cb = Counter(re.findall(r'[a-z0-9]+', b_text.lower()))
+    if not ca or not cb:
+        return 0.0
+    common = set(ca) & set(cb)
+    dot = sum(ca[w] * cb[w] for w in common)
+    na = math.sqrt(sum(v * v for v in ca.values()))
+    nb = math.sqrt(sum(v * v for v in cb.values()))
+    return dot / (na * nb) if (na and nb) else 0.0
+
+
+def match_local_blueprint(goal_title):
+    """Find best local curriculum blueprint and similarity score via cosine BoW."""
+    best_bp = None
+    best_sim = 0.0
+    for bp in LOCAL_BLUEPRINTS:
+        sim = _cosine_bow_similarity(goal_title, bp['keywords'])
+        if sim > best_sim:
+            best_sim = sim
+            best_bp = bp
+    return best_bp, best_sim
+
+
 def build_fallback_curriculum(goal_title, minutes_per_day, total_days):
-    """Create a progressive, actionable daily curriculum when offline or unkeyed."""
-    lower = goal_title.lower()
-    if any(k in lower for k in ('guitar', 'piano', 'ukulele', 'violin', 'music', 'instrument')):
+    """Create a progressive, actionable daily curriculum locally using ML blueprint matching."""
+    bp, sim = match_local_blueprint(goal_title)
+    if bp and sim >= 0.15:
+        summary = bp['summary_tpl'].format(title=goal_title, mins=minutes_per_day, days=total_days)
+        step_labels = bp['step_labels']
+        weights = bp['weights']
         themes = [
-            ('Setup, posture & first open chords', 'Clean fretting & chord shape memory', f'{goal_title} beginner lesson 1 posture basic chords'),
-            ('Clean chord transitions & timing', 'Switch smoothly without pausing strums', f'{goal_title} beginner chord changes exercise'),
-            ('Basic strumming & rhythm groove', 'Steady down-up rhythm with metronome', f'{goal_title} beginner strumming patterns'),
-            ('Play your first simple 2-chord song', 'Hold tempo for 2 full minutes', f'{goal_title} easy 2 chord beginner song tutorial'),
-            ('Adding a 3rd & 4th chord + finger strength', 'Reduce buzz on every string', f'{goal_title} essential beginner chords practice'),
-            ('Chord progression + melody phrasing', 'Play a 4-bar loop smoothly', f'{goal_title} 4 chord progression play along'),
-            ('Mini showcase & week review', 'Record yourself playing 1 full song', f'{goal_title} week 1 review beginner play along'),
+            (f.format(title=goal_title, mins=minutes_per_day), m, q.format(title=goal_title, mins=minutes_per_day))
+            for f, m, q in bp['themes']
         ]
-        summary = f'A {total_days}-day hands-on {goal_title} path ({minutes_per_day} min/day) focused on muscle memory, rhythm, and playing real music fast.'
-        step_labels = ['Warm-up & tuning', 'Focused technique drill', 'Play-along & song loop']
-        weights = (0.2, 0.45, 0.35)
-    elif any(k in lower for k in ('code', 'python', 'javascript', 'programming', 'rust', 'sql', 'ml', 'ai')):
-        themes = [
-            ('Environment setup & core syntax', 'Run your first working script', f'{goal_title} crash course first project'),
-            ('Variables, loops & data structures', 'Solve 3 bite-sized exercises', f'{goal_title} data structures beginners practice'),
-            ('Functions & modular problem solving', 'Write clean reusable helpers', f'{goal_title} functions examples tutorial'),
-            ('Working with real files & APIs', 'Read and transform real data', f'{goal_title} files api practical tutorial'),
-            ('Build a tiny end-to-end mini tool', 'Ship a working CLI or script', f'{goal_title} beginner mini project build'),
-            ('Debugging, edge cases & tests', 'Write tests that catch bugs', f'{goal_title} debugging and testing guide'),
-            ('Polish & extend your mini project', 'Review concepts and plan next week', f'{goal_title} next steps project ideas'),
-        ]
-        summary = f'A {total_days}-day project-first {goal_title} sprint ({minutes_per_day} min/day) mixing short concept briefs with immediate coding.'
-        step_labels = ['Concept recap', 'Hands-on coding drill', 'Mini test & notes']
-        weights = (0.2, 0.6, 0.2)
-    elif any(k in lower for k in ('run', 'fitness', 'workout', 'gym', 'yoga', 'stretch', 'strength', 'health', 'exercise')):
-        themes = [
-            ('Baseline mobility & form check', 'Finish feeling energized, not drained', f'{goal_title} beginner form guide'),
-            ('Easy aerobic & core foundation', 'Keep steady breathing cadence', f'{goal_title} {minutes_per_day} minute beginner routine'),
-            ('Technique & tempo control', 'Focus on full range of motion', f'{goal_title} proper technique tutorial'),
-            ('Active recovery & flexibility', 'Release tight shoulders and hips', f'post work mobility stretch {minutes_per_day} min'),
-            ('Progressive intervals', 'Slightly higher intensity with rest', f'{goal_title} beginner interval workout'),
-            ('Endurance & consistency block', 'Maintain clean posture under fatigue', f'{goal_title} steady pace follow along'),
-            ('Week check-in & light flow', 'Log energy level & pick next week target', f'{goal_title} recovery flow {minutes_per_day} min'),
-        ]
-        summary = f'A sustainable {total_days}-day {goal_title} routine ({minutes_per_day} min/day) designed to fit smoothly around a busy workday.'
-        step_labels = ['Warm-up & mobility', 'Main session block', 'Cooldown & hydration']
-        weights = (0.2, 0.65, 0.15)
-    elif any(k in lower for k in ('spanish', 'french', 'japanese', 'korean', 'language', 'chinese', 'german')):
-        themes = [
-            ('High-frequency sounds & greetings', 'Speak 10 core phrases aloud', f'{goal_title} beginner pronunciation greetings'),
-            ('Everyday verbs & sentence building', 'Form 8 real-life sentences', f'{goal_title} most common verbs beginners'),
-            ('Listening comprehension & shadowing', 'Repeat native audio at 0.85x speed', f'{goal_title} comprehensible input beginner'),
-            ('Daily life scenario: ordering & directions', 'Roleplay a 2-minute dialogue', f'{goal_title} everyday conversation practice'),
-            ('Spaced review & active recall', 'Recall 25 words without looking', f'{goal_title} beginner vocabulary story'),
-            ('Short native media immersion', 'Spot familiar phrases in context', f'{goal_title} slow podcast beginner'),
-            ('5-minute self-talk & week review', 'Summarize your day in target language', f'{goal_title} speaking practice beginner'),
-        ]
-        summary = f'A {total_days}-day {goal_title} habit ({minutes_per_day} min/day) combining listening, speaking aloud, and active recall.'
-        step_labels = ['Quick flashcard recall', 'Core lesson & shadowing', 'Speak aloud recap']
-        weights = (0.25, 0.5, 0.25)
     else:
         themes = [
             (f'Foundations & workspace setup for {goal_title}', 'Clear setup & define tiny daily win', f'{goal_title} beginner guide step by step'),
@@ -494,83 +707,243 @@ GOAL_SCHEMA = {
 }
 
 
-def build_goal_curriculum(goal_title, minutes_per_day, total_days, preferred='auto', model_override=''):
-    """Generate a daily learning/action curriculum using AI when available, else fallback."""
+def build_goal_curriculum(goal_title, minutes_per_day, total_days, preferred='auto', model_override='',
+                          cost_mode='smart_frugal', store=None):
+    """Generate a daily curriculum, preferring cache & local ML blueprints to minimize API cost."""
+    cache_key = f'goal:{goal_title.strip().lower()}:{minutes_per_day}:{total_days}'
+    if store:
+        cached = store.get_cache(cache_key)
+        if cached:
+            store.increment_usage('cache_hits')
+            return cached, 'cache:local-ml'
+
+    _, sim = match_local_blueprint(goal_title)
+    use_local = (cost_mode == 'local_only') or (cost_mode == 'smart_frugal' and sim >= 0.15)
+    if use_local:
+        result = build_fallback_curriculum(goal_title, minutes_per_day, total_days)
+        if store:
+            store.set_cache(cache_key, 'goal', result)
+            store.increment_usage('local_ml_handled')
+        return result, 'local:ml-blueprint'
+
     system_prompt = (
-        'You are a practical life and skill coach helping busy people make daily progress in short blocks. '
-        f'Create an actionable {total_days}-day curriculum for "{goal_title}" where EACH daily session fits strictly in {minutes_per_day} minutes. '
-        'Each day must have: day_index (1..N), a concrete focus title, 2-4 timed steps whose minutes sum to the session duration, '
-        'a tiny measurable milestone, and 1-2 specific YouTube search queries (like "JustinGuitar beginner lesson 1 open chords") '
-        'that find great tutorial or follow-along videos. Keep tone encouraging and concrete.'
+        f'Build a {total_days}-day curriculum for "{goal_title}" fitting {minutes_per_day} min/day. '
+        'Each day needs day_index (1..N), focus, 2-4 timed steps summing to minutes_per_day, milestone, and 1-2 YouTube search queries.'
     )
-    parts = [{'text': f'Goal: {goal_title}\nDaily budget: {minutes_per_day} minutes\nDays: {total_days}'}]
+    parts = [{'text': f'Goal: {goal_title}, {minutes_per_day} min/day, {total_days} days'}]
     try:
         data, used = providers.generate_structured_json(
             system_prompt, parts, GOAL_SCHEMA, preferred=preferred, model_override=model_override
         )
         sessions = data.get('sessions', [])[:total_days]
         if len(sessions) == total_days:
-            return {'summary': data.get('summary', ''), 'sessions': sessions}, used
+            result = {'summary': data.get('summary', ''), 'sessions': sessions}
+            if store:
+                store.set_cache(cache_key, 'goal', result)
+                store.increment_usage('ai_calls_made')
+            return result, used
     except Exception:
         pass
-    return build_fallback_curriculum(goal_title, minutes_per_day, total_days), 'local:curriculum-engine'
+    result = build_fallback_curriculum(goal_title, minutes_per_day, total_days)
+    if store:
+        store.increment_usage('local_ml_handled')
+    return result, 'local:curriculum-engine'
 
 
-def heuristic_extract(text, today_str):
-    """Lightweight offline intent & schedule detector when no cloud/local LLM is configured."""
+def _parse_clock_token(hour_str, min_str, mer_str, default_pm_if_small=False):
+    h = int(hour_str)
+    m = int(min_str or 0)
+    if m > 59 or h > 23:
+        return None
+    mer = (mer_str or '').lower()
+    if mer == 'pm' and h < 12:
+        h += 12
+    elif mer == 'am' and h == 12:
+        h = 0
+    elif not mer and default_pm_if_small and 1 <= h <= 7:
+        h += 12
+    return f'{h:02d}:{m:02d}'
+
+
+def _resolve_date_in_clause(clause_lower, today_obj):
+    if 'day after tomorrow' in clause_lower:
+        return (today_obj + dt.timedelta(days=2)).isoformat()
+    if 'tomorrow' in clause_lower:
+        return (today_obj + dt.timedelta(days=1)).isoformat()
+    if 'today' in clause_lower or 'tonight' in clause_lower:
+        return today_obj.isoformat()
+    in_days = re.search(r'\bin\s+(\d{1,2})\s+days?\b', clause_lower)
+    if in_days:
+        return (today_obj + dt.timedelta(days=int(in_days.group(1)))).isoformat()
+    iso_m = re.search(r'\b(20\d{2}-\d{2}-\d{2})\b', clause_lower)
+    if iso_m:
+        try:
+            return dt.date.fromisoformat(iso_m.group(1)).isoformat()
+        except ValueError:
+            pass
+    md_m = re.search(r'\b(' + '|'.join(MONTH_NAMES.keys()) + r')\s+(\d{1,2})(?:st|nd|rd|th)?\b', clause_lower)
+    if md_m:
+        month = MONTH_NAMES[md_m.group(1)]
+        day = int(md_m.group(2))
+        try:
+            candidate = dt.date(today_obj.year, month, day)
+            if candidate < today_obj:
+                candidate = dt.date(today_obj.year + 1, month, day)
+            return candidate.isoformat()
+        except ValueError:
+            pass
+    wd_m = re.search(r'\b(next\s+|this\s+|every\s+)?(' + '|'.join(WEEKDAY_NAMES.keys()) + r')\b', clause_lower)
+    if wd_m:
+        target_wd = WEEKDAY_NAMES[wd_m.group(2)]
+        delta = (target_wd - today_obj.weekday()) % 7
+        if wd_m.group(1) and 'next' in wd_m.group(1) and delta == 0:
+            delta = 7
+        return (today_obj + dt.timedelta(days=delta)).isoformat()
+    return None
+
+
+def _parse_time_span(clause_lower):
+    span = re.search(
+        r'(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|to|–|until)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?',
+        clause_lower,
+    )
+    if span:
+        s_mer = span.group(3)
+        e_mer = span.group(6)
+        if not s_mer and e_mer == 'pm' and int(span.group(1)) <= int(span.group(4)):
+            s_mer = 'pm' if int(span.group(1)) != 12 else 'pm'
+        s = _parse_clock_token(span.group(1), span.group(2), s_mer)
+        e = _parse_clock_token(span.group(4), span.group(5), e_mer, default_pm_if_small=True)
+        if s and e and e <= s and not e_mer and int(span.group(4)) < 12:
+            e = _parse_clock_token(int(span.group(4)) + 12, span.group(5), '')
+        if s and e and e > s:
+            return s, e
+
+    single = re.search(r'(?:at|@|by|around)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b', clause_lower)
+    if single:
+        s = _parse_clock_token(single.group(1), single.group(2), single.group(3), default_pm_if_small=('tonight' in clause_lower))
+        if s:
+            if any(w in clause_lower for w in ('due', 'deadline', 'submit')):
+                return s, ''
+            s_min = to_minutes(s)
+            return s, to_clock(min(23 * 60 + 59, s_min + 60))
+    return None
+
+
+def _clean_event_title(clause):
+    cleaned = re.sub(r'\b(day after tomorrow|tomorrow|today|tonight|every day|daily|weekdays|mon-fri|weekends|every\s+\w+|this\s+\w+|next\s+\w+)\b', '', clause, flags=re.I)
+    cleaned = re.sub(r'\b(?:at|on|from|by|around)\b', '', cleaned, flags=re.I)
+    cleaned = re.sub(r'\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:-|to|–|until)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?', '', cleaned, flags=re.I)
+    cleaned = re.sub(r'\d{1,2}(?::\d{2})?\s*(?:am|pm)', '', cleaned, flags=re.I)
+    cleaned = re.sub(r'\b(?:' + '|'.join(WEEKDAY_NAMES.keys()) + r')\b', '', cleaned, flags=re.I)
+    cleaned = re.sub(r'^\s*(?:i\s+have\s+|my\s+|a\s+|an\s+|the\s+)+', '', cleaned, flags=re.I)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip(' .,-:;!')
+    return cleaned.title() if cleaned else 'Scheduled Event'
+
+
+def local_nlp_extract(text, today_str):
+    """Zero-cost local ML + rule-based NLP extractor for schedules, routines, and goals."""
+    today_obj = dt.date.fromisoformat(today_str)
+    clauses = [c.strip() for c in re.split(r'[\n.;!?]+', text or '') if c.strip()]
     events = []
     goals = []
+    unresolved = 0
+
+    for clause in clauses:
+        lower = clause.lower()
+        intent, intent_conf = INTENT_CLASSIFIER.predict(lower)
+        cat, _ = CATEGORY_CLASSIFIER.predict(lower)
+
+        # Explicit goal phrase check
+        goal_match = re.search(
+            r'(?:i\s+(?:want\s+to|wanna|would\s+like\s+to|need\s+to|hope\s+to)|goal[:\s]+)\s*([a-z0-9\s\-\+&]{3,60}?)(?=\s+(?:for\s+\d+|every|\d+\s*min|\d+\s*hr|after|before|in\s+the)|$)',
+            lower,
+        )
+        is_goal_clause = bool(goal_match) or (
+            intent == 'goal' and intent_conf >= 0.72 and not _parse_time_span(lower)
+        )
+
+        if is_goal_clause:
+            raw_goal = goal_match.group(1).strip() if goal_match else re.sub(r'\b(\d+\s*(?:min|mins|minutes|days|weeks)|every\s+\w+|daily)\b', '', lower)
+            raw_goal = re.sub(r'^\s*(?:i\s+(?:want\s+to|wanna)\s+)+', '', raw_goal).strip(' .,-')
+            if len(raw_goal) >= 3:
+                dur_m = re.search(r'(\d{1,3})\s*(?:min|mins|minutes)', lower)
+                hr_m = re.search(r'(\d{1,2})\s*(?:hr|hrs|hour|hours)', lower)
+                minutes = int(dur_m.group(1)) if dur_m else (int(hr_m.group(1)) * 60 if hr_m else (30 if 'half hour' in lower else 20))
+                minutes = max(5, min(180, minutes))
+                days_m = re.search(r'(\d{1,2})\s*days?', lower)
+                wks_m = re.search(r'(\d{1,2})\s*weeks?', lower)
+                total_days = int(days_m.group(1)) if days_m else (int(wks_m.group(1)) * 7 if wks_m else 7)
+                total_days = max(1, min(21, total_days))
+                window = 'evening' if any(w in lower for w in ('after work', 'evening', 'night')) else (
+                    'morning' if any(w in lower for w in ('morning', 'before work')) else (
+                        'midday' if any(w in lower for w in ('lunch', 'midday', 'afternoon')) else 'auto'
+                    )
+                )
+                g_cat, _ = CATEGORY_CLASSIFIER.predict(raw_goal)
+                goals.append({
+                    'title': raw_goal.title(),
+                    'minutes_per_day': minutes,
+                    'total_days': total_days,
+                    'preferred_window': window,
+                    'category': g_cat,
+                })
+                continue
+
+        # Schedule / routine extraction
+        span = _parse_time_span(lower)
+        rec = 'none'
+        if any(k in lower for k in ('weekdays', 'mon-fri', 'monday to friday', 'monday-friday')):
+            rec = 'weekdays'
+        elif 'weekends' in lower:
+            rec = 'weekends'
+        elif 'every day' in lower or 'daily' in lower:
+            rec = 'daily'
+        elif re.search(r'\bevery\s+(?:' + '|'.join(WEEKDAY_NAMES.keys()) + r')\b', lower):
+            rec = 'weekly'
+
+        date_str = _resolve_date_in_clause(lower, today_obj)
+        if not date_str and rec in ('weekdays', 'weekends', 'daily'):
+            date_str = today_str
+        elif not date_str and 'work' in lower and span:
+            date_str = today_str
+            rec = 'weekdays'
+
+        if span and date_str:
+            title = 'Work' if re.search(r'\bwork\b', lower) else _clean_event_title(clause)
+            ev_cat = 'work' if title == 'Work' else cat
+            events.append({
+                'title': title,
+                'date': date_str,
+                'start': span[0],
+                'end': span[1],
+                'recurrence': rec,
+                'category': ev_cat,
+            })
+        else:
+            unresolved += 1
+
+    confident = (unresolved == 0) and bool(events or goals)
     notes = []
-    lower = text.lower()
-
-    # Detect recurring 9-5 / work schedules.
-    work_match = re.search(r'\bwork\b[^.\n]*?(\d{1,2})(?::(\d{2}))?\s*(?:am)?\s*(?:-|to|–)\s*(\d{1,2})(?::(\d{2}))?\s*(?:pm)?', lower)
-    if work_match:
-        sh = int(work_match.group(1))
-        sm = int(work_match.group(2) or 0)
-        eh = int(work_match.group(3))
-        em = int(work_match.group(4) or 0)
-        if eh < 12 and eh <= sh:
-            eh += 12
-        elif eh < 12 and ('pm' in work_match.group(0) or sh >= 7):
-            eh += 12
-        events.append({
-            'title': 'Work',
-            'date': today_str,
-            'start': f'{sh:02d}:{sm:02d}',
-            'end': f'{eh:02d}:{em:02d}',
-            'recurrence': 'weekdays',
-            'category': 'work',
-        })
-
-    # Detect goal intent: "i wanna learn guitar", "want to practice piano 20 min", etc.
-    goal_match = re.search(
-        r'(?:i\s+(?:want\s+to|wanna|would\s+like\s+to|need\s+to)|goal[:\s]+)\s*([a-z0-9\s\-\+&]{3,60}?)(?=\s+(?:for\s+\d+|every|\d+\s*min)|[.,!\n]|$)',
-        lower,
-    )
-    if goal_match:
-        raw_goal = goal_match.group(1).strip().rstrip('.,!')
-        dur_match = re.search(r'(\d{1,3})\s*(?:min|mins|minutes)', lower)
-        minutes = int(dur_match.group(1)) if dur_match else 20
-        minutes = max(5, min(180, minutes))
-        window = 'evening' if ('after work' in lower or 'evening' in lower) else ('morning' if 'morning' in lower else 'auto')
-        goals.append({
-            'title': raw_goal.title(),
-            'minutes_per_day': minutes,
-            'total_days': 7,
-            'preferred_window': window,
-            'category': 'learning',
-        })
-
-    # Detect simple dated events like "tomorrow ... 10 am to 11:15 am" or "today at 6 pm"
-    if not events and not goals:
-        notes.append('No AI key is connected; offline mode detected no simple goal/work pattern. Add a Gemini/OpenAI/Anthropic key or Ollama for full natural-language parsing.')
+    if goals and events:
+        notes.append('Parsed your schedule and goal locally using ML (0 AI API calls).')
     elif goals:
-        notes.append('Detected your goal! Click "Build Plan & Find Time" to schedule daily sessions with a guided curriculum.')
+        notes.append('Detected your goal locally using ML! Click "Find Time & Build Plan" to schedule daily sessions.')
+    elif events:
+        notes.append('Extracted schedule locally using ML + NLP (0 AI API calls).')
+    else:
+        notes.append('Local ML could not parse all details; add dates/times or use AI mode.')
 
     return {
         'events': events,
         'goals': goals,
         'notes': ' '.join(notes),
-        'provider_used': 'offline:heuristic',
+        'confident': confident,
+        'unresolved': unresolved,
+        'provider_used': 'local:ml-nlp',
     }
+
+
+def heuristic_extract(text, today_str):
+    """Backward-compatible alias for local ML + NLP extraction."""
+    return local_nlp_extract(text, today_str)

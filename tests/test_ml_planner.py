@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import db
 import ml_planner
@@ -94,6 +95,73 @@ class MLPlannerTests(unittest.TestCase):
             pending = [s for s in replanned['sessions'] if s['status'] != 'completed']
             self.assertEqual(len(pending), 4)
             self.assertTrue(all(s['scheduled_date'] >= '2026-12-10' for s in pending))
+
+    def test_naive_bayes_intent_and_category_classifiers(self):
+        intent, conf = ml_planner.INTENT_CLASSIFIER.predict('i wanna learn guitar 20 min every evening')
+        self.assertEqual(intent, 'goal')
+        self.assertGreater(conf, 0.7)
+        ev_intent, _ = ml_planner.INTENT_CLASSIFIER.predict('dentist appointment thursday at 2 pm')
+        self.assertEqual(ev_intent, 'event')
+        cat, _ = ml_planner.CATEGORY_CLASSIFIER.predict('learn guitar chords')
+        self.assertEqual(cat, 'creative')
+        health_cat, _ = ml_planner.CATEGORY_CLASSIFIER.predict('morning running workout')
+        self.assertEqual(health_cat, 'health')
+
+    def test_local_nlp_handles_multi_clause_without_ai(self):
+        res = ml_planner.local_nlp_extract(
+            'I work 9-5 weekdays. Dentist Thursday at 2 pm. Tomorrow team sync 10 am to 11:15 am. I wanna learn guitar 20 min a day after work.',
+            '2026-12-09',
+        )
+        self.assertTrue(res['confident'])
+        self.assertEqual(len(res['events']), 3)
+        self.assertEqual(len(res['goals']), 1)
+        self.assertEqual(res['events'][1]['date'], '2026-12-10')
+        self.assertEqual(res['events'][1]['start'], '14:00')
+        self.assertEqual(res['events'][2]['date'], '2026-12-10')
+        self.assertEqual(res['events'][2]['start'], '10:00')
+        self.assertEqual(res['events'][2]['end'], '11:15')
+
+    @patch.dict('os.environ', {'GEMINI_API_KEY': 'test-key'}, clear=True)
+    @patch('providers.urlopen')
+    def test_smart_frugal_skips_paid_ai_and_uses_cache(self, mock_urlopen):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = db.Store(Path(tmp) / 'frugal.db')
+            r1 = server.extract_stash(
+                {'text': 'I work 9-5 weekdays. I wanna learn guitar 20 min a day.', 'today': '2026-12-09'},
+                store=store,
+            )
+            self.assertEqual(r1['provider_used'], 'local:ml-nlp')
+            self.assertFalse(mock_urlopen.called)
+
+            r2 = server.extract_stash(
+                {'text': 'I work 9-5 weekdays. I wanna learn guitar 20 min a day.', 'today': '2026-12-09'},
+                store=store,
+            )
+            self.assertEqual(r2['provider_used'], 'cache:zero-cost')
+            self.assertFalse(mock_urlopen.called)
+
+            goal = server.create_goal_plan(
+                {'title': 'Learn Guitar', 'minutes_per_day': 20, 'total_days': 5, 'start_date': '2026-12-09'},
+                store=store,
+            )
+            self.assertEqual(goal['provider_used'], 'local:ml-blueprint')
+            self.assertFalse(mock_urlopen.called)
+
+            stats = store.get_usage_stats()
+            self.assertEqual(stats['ai_calls_made'], 0)
+            self.assertEqual(stats['local_ml_handled'], 2)
+            self.assertEqual(stats['cache_hits'], 1)
+
+    def test_duration_calibration_from_actuals(self):
+        samples = [
+            {'category': 'learning', 'planned': 20, 'actual': 30},
+            {'category': 'learning', 'planned': 20, 'actual': 32},
+            {'category': 'learning', 'planned': 20, 'actual': 28},
+            {'category': 'learning', 'planned': 20, 'actual': 30},
+        ]
+        calibrated, note = ml_planner.calibrate_duration('learning', 20, samples)
+        self.assertGreater(calibrated, 20)
+        self.assertIsNotNone(note)
 
 
 if __name__ == '__main__':

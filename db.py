@@ -18,6 +18,7 @@ DEFAULT_PREFERENCES = {
     'buffer_minutes': 15,
     'ai_provider': 'auto',
     'ai_model': '',
+    'cost_mode': 'smart_frugal',  # smart_frugal | local_only | always_ai
 }
 
 
@@ -98,6 +99,12 @@ class Store:
                     features_json TEXT NOT NULL,
                     reward REAL NOT NULL,
                     context_label TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ai_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
                 '''
@@ -193,6 +200,48 @@ class Store:
         with self.connect() as conn:
             row = conn.execute('SELECT COUNT(*) AS count FROM ml_feedback').fetchone()
             return int(row['count'])
+
+    def get_cache(self, cache_key):
+        with self.connect() as conn:
+            row = conn.execute('SELECT response_json FROM ai_cache WHERE cache_key = ?', (cache_key,)).fetchone()
+            return json.loads(row['response_json']) if row else None
+
+    def set_cache(self, cache_key, kind, value):
+        with self.connect() as conn:
+            conn.execute(
+                'INSERT INTO ai_cache (cache_key, kind, response_json, created_at) VALUES (?, ?, ?, ?) '
+                'ON CONFLICT(cache_key) DO UPDATE SET response_json = excluded.response_json, created_at = excluded.created_at',
+                (cache_key, kind, json.dumps(value), self._now_iso()),
+            )
+
+    def get_usage_stats(self):
+        stats = {'ai_calls_made': 0, 'local_ml_handled': 0, 'cache_hits': 0}
+        with self.connect() as conn:
+            row = conn.execute("SELECT value_json FROM preferences WHERE key = 'usage_stats'").fetchone()
+            if row:
+                stats.update(json.loads(row['value_json']))
+        return stats
+
+    def increment_usage(self, metric, amount=1):
+        stats = self.get_usage_stats()
+        stats[metric] = int(stats.get(metric, 0)) + amount
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO preferences (key, value_json) VALUES ('usage_stats', ?) "
+                'ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+                (json.dumps(stats),),
+            )
+        return stats
+
+    def get_duration_samples(self):
+        with self.connect() as conn:
+            rows = conn.execute(
+                '''SELECT g.category, g.minutes_per_day AS planned, s.actual_minutes AS actual
+                   FROM goal_sessions s
+                   JOIN goals g ON g.id = s.goal_id
+                   WHERE s.actual_minutes IS NOT NULL AND s.actual_minutes > 0'''
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def list_events(self):
         with self.connect() as conn:

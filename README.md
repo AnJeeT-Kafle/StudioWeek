@@ -35,6 +35,8 @@ Keys remain on the server (`server.py` / `providers.py`) and are never exposed t
 
 ## Core capabilities
 
+- **Zero-Cost Local ML & NLP Gate (`ml_planner.py`, `db.py`)**: By default (`cost_mode: smart_frugal`), a local Multinomial Naive Bayes intent/category classifier, rule-based date/time/recurrence parser, cosine-similarity blueprint matcher, and SQLite response cache handle routine notes and goals at **\$0 API cost**. Cloud/local LLMs are only called for PDFs/images, ambiguous prose, niche topics, or when clicking **Deep AI**.
+- **Duration Calibration (`ml_planner.py`)**: Tracks planned vs. actual session minutes and uses empirical Bayes shrinkage to calibrate session duration estimates.
 - **Multi-Model AI Router (`providers.py`)**: Supports Google Gemini, OpenAI, Anthropic Claude, local Ollama, or automatic selection (`auto`), configurable in **Routine & AI Settings**.
 - **Smart Stash (`server.py`, `app.js`)**: Reads messy text, PDFs, images, TXT, Markdown, or CSV attachments (up to 4 files / 10 MB) and separates concrete/recurring events from personal goals (`"I wanna learn guitar"`).
 - **Daily Goal Framework & YouTube Coach (`ml_planner.py`)**: Turns any goal (e.g., 20 min/day for 7 days) into daily timed mini-drills, milestones, clickable YouTube lessons, and a live focus timer.
